@@ -21,9 +21,27 @@ fi
 
 monday=$(date -d "$today -$days_since_monday days" +%Y-%m-%d)
 
-echo "==================================================================="
-echo "Work Summary: $monday through $today"
-echo "==================================================================="
+if [[ -t 1 ]]; then
+    COLOR_RESET=$'\033[0m'
+    COLOR_HEADER=$'\033[1;34m'
+    COLOR_TITLE=$'\033[1;36m'
+    COLOR_LABEL=$'\033[1;33m'
+    COLOR_DIM=$'\033[0;90m'
+    COLOR_SUCCESS=$'\033[0;32m'
+    COLOR_WARN=$'\033[0;33m'
+else
+    COLOR_RESET=""
+    COLOR_HEADER=""
+    COLOR_TITLE=""
+    COLOR_LABEL=""
+    COLOR_DIM=""
+    COLOR_SUCCESS=""
+    COLOR_WARN=""
+fi
+
+echo "${COLOR_HEADER}===================================================================${COLOR_RESET}"
+echo "${COLOR_TITLE}Work Summary: $monday through $today${COLOR_RESET}"
+echo "${COLOR_HEADER}===================================================================${COLOR_RESET}"
 echo
 
 # Fetch calendar events if Python script is available
@@ -31,7 +49,7 @@ calendar_data=""
 if [ -f "$SCRIPT_DIR/get-calendar-events.py" ] && [ -d "$SCRIPT_DIR/venv" ]; then
     calendar_data=$("$SCRIPT_DIR/venv/bin/python3" "$SCRIPT_DIR/get-calendar-events.py" "$monday" "$today" 2>/dev/null)
     if [ $? -ne 0 ]; then
-        echo "Note: Could not fetch calendar events. Run setup instructions if needed."
+        echo "${COLOR_WARN}Note: Could not fetch calendar events. Run setup instructions if needed.${COLOR_RESET}"
         echo
     fi
 fi
@@ -64,17 +82,19 @@ while [[ "$current_date" < "$today" ]] || [[ "$current_date" == "$today" ]]; do
     formatted_date=$(date -d "$current_date" "+%B %d, %Y")
     day_name=$(date -d "$current_date" "+%A")
     
-    echo "==================================================================="
-    echo "$day_name, $formatted_date"
-    echo "==================================================================="
+    echo "${COLOR_HEADER}===================================================================${COLOR_RESET}"
+    echo "${COLOR_TITLE}$day_name, $formatted_date${COLOR_RESET}"
+    echo "${COLOR_HEADER}===================================================================${COLOR_RESET}"
     
     # Display calendar events for this day
     if [ -n "$calendar_data" ]; then
-        day_events=$(echo "$calendar_data" | jq -r --arg date "$current_date" '.[$date] // empty | .[] | "  \(.time): \(.summary)"' 2>/dev/null)
+        day_events=$(echo "$calendar_data" | jq -r --arg date "$current_date" '.[$date] // empty | .[] | "\(.time)\t\(.summary)"' 2>/dev/null)
         if [ -n "$day_events" ]; then
             echo
-            echo "Calendar Events:"
-            echo "$day_events"
+            echo "${COLOR_LABEL}Calendar Events:${COLOR_RESET}"
+            while IFS=$'\t' read -r event_time event_summary; do
+                echo "  ${COLOR_DIM}${event_time}${COLOR_RESET}: ${event_summary}"
+            done <<< "$day_events"
         fi
     fi
     
@@ -91,14 +111,14 @@ while [[ "$current_date" < "$today" ]] || [[ "$current_date" == "$today" ]]; do
         if [ "$commits" -gt 0 ]; then
             has_activity=1
             echo
-            echo "$project"
-            echo "  Commits: $commits | Files edited: $files"
+            echo "${COLOR_LABEL}$project${COLOR_RESET}"
+            echo "  ${COLOR_DIM}Commits: $commits | Files edited: $files${COLOR_RESET}"
             
             # Show commit messages
-            git --no-pager -C "$proj_dir" log --since="$current_date 00:00:00" --until="$current_date 23:59:59" --pretty=format:"  %ai | %s" --all 2>/dev/null | while read line; do
-                timestamp=$(echo "$line" | awk -F'|' '{print $1}' | awk '{print $2, $3}')
+            git --no-pager -C "$proj_dir" log --since="$current_date 00:00:00" --until="$current_date 23:59:59" --pretty=format:"  %ad | %s" --date=format:'%I:%M %p' --all 2>/dev/null | while read line; do
+                timestamp=$(echo "$line" | awk -F'|' '{print $1}' | sed 's/^[[:space:]]*//')
                 message=$(echo "$line" | awk -F'|' '{$1=""; print $0}' | sed 's/^[[:space:]]*//')
-                echo "  $timestamp: $message"
+                echo "  ${COLOR_DIM}$timestamp${COLOR_RESET}: $message"
             done
             
             day_total_commits=$((day_total_commits + commits))
@@ -108,7 +128,7 @@ while [[ "$current_date" < "$today" ]] || [[ "$current_date" == "$today" ]]; do
     
     if [ "$has_activity" -eq 0 ]; then
         echo
-        echo "No activity"
+        echo "${COLOR_DIM}No activity${COLOR_RESET}"
     fi
     
     echo
@@ -117,9 +137,9 @@ while [[ "$current_date" < "$today" ]] || [[ "$current_date" == "$today" ]]; do
 done
 
 # Summary
-echo "==================================================================="
-echo "Summary"
-echo "==================================================================="
+echo "${COLOR_HEADER}===================================================================${COLOR_RESET}"
+echo "${COLOR_TITLE}Summary${COLOR_RESET}"
+echo "${COLOR_HEADER}===================================================================${COLOR_RESET}"
 echo
 
 total_commits=0
@@ -133,12 +153,12 @@ for project in "${active_repos[@]}"; do
     files=$(git --no-pager -C "$proj_dir" log --since="$monday 00:00:00" --until="$today 23:59:59" --name-only --pretty=format: --all 2>/dev/null | sort -u | grep -v '^$' | wc -l)
     
     if [ "$commits" -gt 0 ]; then
-        echo "$project: $commits commits, $files files"
+        echo "${COLOR_LABEL}$project${COLOR_RESET}: $commits commits, $files files"
         total_commits=$((total_commits + commits))
         total_files=$((total_files + files))
     fi
 done
 
 echo
-echo "Total: $total_commits commits across ${#active_repos[@]} repositories"
-echo "Total unique files edited: $total_files"
+echo "${COLOR_SUCCESS}Total: $total_commits commits across ${#active_repos[@]} repositories${COLOR_RESET}"
+echo "${COLOR_SUCCESS}Total unique files edited: $total_files${COLOR_RESET}"
