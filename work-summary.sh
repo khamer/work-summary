@@ -88,12 +88,16 @@ while [[ "$current_date" < "$today" ]] || [[ "$current_date" == "$today" ]]; do
     
     # Display calendar events for this day
     if [ -n "$calendar_data" ]; then
-        day_events=$(echo "$calendar_data" | jq -r --arg date "$current_date" '.[$date] // empty | .[] | "\(.time)\t\(.summary)"' 2>/dev/null)
+        day_events=$(echo "$calendar_data" | jq -r --arg date "$current_date" '.[$date] // empty | .[] | "\(.time)\t\(.duration_display)\t\(.summary)"' 2>/dev/null)
         if [ -n "$day_events" ]; then
             echo
             echo "${COLOR_LABEL}Calendar Events:${COLOR_RESET}"
-            while IFS=$'\t' read -r event_time event_summary; do
-                echo "  ${COLOR_DIM}${event_time}${COLOR_RESET}: ${event_summary}"
+            while IFS=$'\t' read -r event_time event_duration event_summary; do
+                if [ "$event_time" = "all-day" ] || [ "$event_duration" = "all-day" ] || [ -z "$event_duration" ]; then
+                    echo "  ${COLOR_DIM}${event_time}${COLOR_RESET}: ${event_summary}"
+                else
+                    echo "  ${COLOR_DIM}${event_time}${COLOR_RESET} (${event_duration}): ${event_summary}"
+                fi
             done <<< "$day_events"
         fi
     fi
@@ -102,6 +106,137 @@ while [[ "$current_date" < "$today" ]] || [[ "$current_date" == "$today" ]]; do
     day_total_files=0
     has_activity=0
     
+    typeset -A commit_durations
+    commit_entries=""
+
+    for project in "${active_repos[@]}"; do
+        proj_dir="$code_dir/$project"
+
+        entries=$(git --no-pager -C "$proj_dir" log --since="$current_date 00:00:00" --until="$current_date 23:59:59" --pretty=format:"$project%x1f%H%x1f%ct%x1f%s%x1e" --all 2>/dev/null)
+        if [ -n "$entries" ]; then
+            commit_entries+="$entries"
+        fi
+    done
+
+    if [ -n "$commit_entries" ]; then
+        duration_lines=$(COMMIT_ENTRIES="$commit_entries" CALENDAR_DATA="$calendar_data" python3 - "$current_date" <<'PY'
+import json
+import os
+import sys
+from datetime import datetime, time
+
+date_str = sys.argv[1]
+day = datetime.strptime(date_str, "%Y-%m-%d").date()
+local_tz = datetime.now().astimezone().tzinfo
+
+work_start = datetime.combine(day, time(9, 0), tzinfo=local_tz)
+work_end = datetime.combine(day, time(17, 30), tzinfo=local_tz)
+
+def parse_time(value):
+    parsed = datetime.strptime(value, "%H:%M").time()
+    return datetime.combine(day, parsed, tzinfo=local_tz)
+
+def free_minutes(start, end, blocks):
+    if end <= start:
+        return 0
+    total = (end - start).total_seconds() / 60
+    for b_start, b_end in blocks:
+        overlap = min(end, b_end) - max(start, b_start)
+        if overlap.total_seconds() > 0:
+            total -= overlap.total_seconds() / 60
+    if total < 0:
+        total = 0
+    return int(total)
+
+cal_data = os.environ.get("CALENDAR_DATA", "")
+try:
+    calendar = json.loads(cal_data) if cal_data.strip() else {}
+except json.JSONDecodeError:
+    calendar = {}
+
+events = calendar.get(date_str, [])
+blocked = []
+all_day = False
+for event in events:
+    if event.get("time") == "all-day":
+        all_day = True
+        break
+    start_24 = event.get("start_24")
+    end_24 = event.get("end_24")
+    if not start_24 or not end_24:
+        continue
+    try:
+        start_dt = parse_time(start_24)
+        end_dt = parse_time(end_24)
+    except ValueError:
+        continue
+    if end_dt <= work_start or start_dt >= work_end:
+        continue
+    start_dt = max(start_dt, work_start)
+    end_dt = min(end_dt, work_end)
+    if end_dt > start_dt:
+        blocked.append((start_dt, end_dt))
+
+if all_day:
+    blocked = [(work_start, work_end)]
+
+blocked.sort()
+merged = []
+for start_dt, end_dt in blocked:
+    if not merged or start_dt > merged[-1][1]:
+        merged.append([start_dt, end_dt])
+    elif end_dt > merged[-1][1]:
+        merged[-1][1] = end_dt
+blocked = [(item[0], item[1]) for item in merged]
+
+raw = os.environ.get("COMMIT_ENTRIES", "")
+records = [r for r in raw.split("\x1e") if r.strip()]
+commits = []
+for record in records:
+    parts = record.split("\x1f", 3)
+    if len(parts) < 3:
+        continue
+    commit_hash = parts[1]
+    epoch = parts[2]
+    try:
+        commit_time = datetime.fromtimestamp(int(epoch), tz=local_tz)
+    except ValueError:
+        continue
+    if commit_time.date() != day:
+        continue
+    commits.append((commit_time, commit_hash))
+
+commits.sort()
+prev = work_start
+for commit_time, commit_hash in commits:
+    if commit_time < work_start or commit_time > work_end:
+        minutes = 0
+    else:
+        minutes = free_minutes(prev, commit_time, blocked)
+    prev = max(prev, commit_time)
+
+    if minutes <= 0:
+        label = "~0m"
+    else:
+        hours, mins = divmod(minutes, 60)
+        if hours and mins:
+            label = f"~{hours}h {mins}m"
+        elif hours:
+            label = f"~{hours}h"
+        else:
+            label = f"~{mins}m"
+
+    print(f"{commit_hash}\t{label}")
+PY
+)
+
+        while IFS=$'\t' read -r commit_hash commit_duration; do
+            if [ -n "$commit_hash" ]; then
+                commit_durations[$commit_hash]="$commit_duration"
+            fi
+        done <<< "$duration_lines"
+    fi
+
     for project in "${active_repos[@]}"; do
         proj_dir="$code_dir/$project"
         
@@ -115,10 +250,9 @@ while [[ "$current_date" < "$today" ]] || [[ "$current_date" == "$today" ]]; do
             echo "  ${COLOR_DIM}Commits: $commits | Files edited: $files${COLOR_RESET}"
             
             # Show commit messages
-            git --no-pager -C "$proj_dir" log --since="$current_date 00:00:00" --until="$current_date 23:59:59" --pretty=format:"  %ad | %s" --date=format:'%I:%M %p' --all 2>/dev/null | while read line; do
-                timestamp=$(echo "$line" | awk -F'|' '{print $1}' | sed 's/^[[:space:]]*//')
-                message=$(echo "$line" | awk -F'|' '{$1=""; print $0}' | sed 's/^[[:space:]]*//')
-                echo "  ${COLOR_DIM}$timestamp${COLOR_RESET}: $message"
+            git --no-pager -C "$proj_dir" log --since="$current_date 00:00:00" --until="$current_date 23:59:59" --pretty=format:"%H|%ad|%s" --date=format:'%I:%M %p' --reverse --all 2>/dev/null | while IFS='|' read -r commit_hash timestamp message; do
+                commit_duration="${commit_durations[$commit_hash]:-~0m}"
+                echo "  ${COLOR_DIM}$timestamp${COLOR_RESET} ${COLOR_DIM}${commit_duration}${COLOR_RESET}: $message"
             done
             
             day_total_commits=$((day_total_commits + commits))

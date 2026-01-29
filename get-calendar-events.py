@@ -32,6 +32,27 @@ def format_time_12h_no_ampm(time_str):
     return f"{hour}:{parsed:%M}"
 
 
+def parse_iso_datetime(value):
+    """Parse ISO datetime with optional Z suffix."""
+    if value.endswith("Z"):
+        value = value.replace("Z", "+00:00")
+    return datetime.fromisoformat(value)
+
+
+def format_duration_minutes(minutes):
+    """Format minutes as Hh Mm string."""
+    if minutes is None:
+        return "all-day"
+    if minutes <= 0:
+        return "0m"
+    hours, mins = divmod(minutes, 60)
+    if hours and mins:
+        return f"{hours}h {mins}m"
+    if hours:
+        return f"{hours}h"
+    return f"{mins}m"
+
+
 def get_credentials():
     """Get or refresh Google Calendar API credentials."""
     script_dir = Path(__file__).parent
@@ -96,22 +117,39 @@ def get_events(start_date, end_date):
 
     for event in events:
         start = event["start"].get("dateTime", event["start"].get("date"))
+        end = event["end"].get("dateTime", event["end"].get("date"))
 
         # Parse date
         if "T" in start:
-            event_date = start.split("T")[0]
-            event_time = start.split("T")[1].split("-")[0].split("+")[0].rstrip("Z")[:5]
-            event_time = format_time_12h_no_ampm(event_time)
+            start_dt = parse_iso_datetime(start).astimezone()
+            end_dt = parse_iso_datetime(end).astimezone()
+            event_date = start_dt.date().isoformat()
+            start_24 = start_dt.strftime("%H:%M")
+            end_24 = end_dt.strftime("%H:%M")
+            event_time = format_time_12h_no_ampm(start_24)
+            duration_minutes = int((end_dt - start_dt).total_seconds() // 60)
         else:
             event_date = start
             event_time = "all-day"
+            start_24 = None
+            end_24 = None
+            duration_minutes = None
 
         summary = event.get("summary", "(No title)")
 
         if event_date not in events_by_date:
             events_by_date[event_date] = []
 
-        events_by_date[event_date].append({"time": event_time, "summary": summary})
+        events_by_date[event_date].append(
+            {
+                "time": event_time,
+                "start_24": start_24,
+                "end_24": end_24,
+                "duration_minutes": duration_minutes,
+                "duration_display": format_duration_minutes(duration_minutes),
+                "summary": summary,
+            }
+        )
 
     return events_by_date
 
