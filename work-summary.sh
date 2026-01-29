@@ -1,5 +1,8 @@
 #!/bin/zsh
 
+# Get script directory
+SCRIPT_DIR="${0:a:h}"
+
 # Calculate date range: most recent Monday through today (excluding weekends)
 today=$(date +%Y-%m-%d)
 day_of_week=$(date +%u)  # 1=Monday, 7=Sunday
@@ -22,6 +25,16 @@ echo "==================================================================="
 echo "Work Summary: $monday through $today"
 echo "==================================================================="
 echo
+
+# Fetch calendar events if Python script is available
+calendar_data=""
+if [ -f "$SCRIPT_DIR/get-calendar-events.py" ] && [ -d "$SCRIPT_DIR/venv" ]; then
+    calendar_data=$("$SCRIPT_DIR/venv/bin/python3" "$SCRIPT_DIR/get-calendar-events.py" "$monday" "$today" 2>/dev/null)
+    if [ $? -ne 0 ]; then
+        echo "Note: Could not fetch calendar events. Run setup instructions if needed."
+        echo
+    fi
+fi
 
 # Get list of all repos with activity
 code_dir="${HOME}/Code"
@@ -54,6 +67,16 @@ while [[ "$current_date" < "$today" ]] || [[ "$current_date" == "$today" ]]; do
     echo "==================================================================="
     echo "$day_name, $formatted_date"
     echo "==================================================================="
+    
+    # Display calendar events for this day
+    if [ -n "$calendar_data" ]; then
+        day_events=$(echo "$calendar_data" | jq -r --arg date "$current_date" '.[$date] // empty | .[] | "  \(.time): \(.summary)"' 2>/dev/null)
+        if [ -n "$day_events" ]; then
+            echo
+            echo "Calendar Events:"
+            echo "$day_events"
+        fi
+    fi
     
     day_total_commits=0
     day_total_files=0

@@ -1,0 +1,11 @@
+# Google Calendar API credentials and tokens
+credentials.json
+token.json
+
+# Python
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
